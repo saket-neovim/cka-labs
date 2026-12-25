@@ -44,7 +44,7 @@ echo 'set et ts=2 sw=2 sts=2 ai nu' >> ~/.vimrc
 | – | [Cluster architecture](lessons/cluster-architecture.md) | Lesson |
 | 1 | [Pods](labs/01-pods/README.md) | Ready |
 | 2 | [ReplicaSets](labs/02-replicasets/README.md) | Ready |
-| 3 | Deployments | Next |
+| 3 | [Deployments](labs/03-deployments/README.md) | Ready |
 
 59 labs are planned, across core concepts, scheduling, monitoring, application lifecycle, cluster maintenance,
 security, storage, networking, installation, Helm and Kustomize, troubleshooting, and kubectl.
