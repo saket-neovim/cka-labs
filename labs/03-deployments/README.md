@@ -91,6 +91,21 @@ Errors appear at different levels, so go down the chain:
 `FailedCreate` means the Pod was refused before it existed: for example by a quota, an admission rule, or a reference
 to an object that is checked at creation time. There is no Pod to describe.
 
+### ServiceAccounts, the short version
+
+A ServiceAccount is an identity for Pods, used when a process in a Pod calls the Kubernetes API. It belongs to one
+namespace. Each namespace has one called `default`, which a Pod uses if it names none. It gets permissions through
+RBAC (Labs 33 to 35), and its short-lived token is mounted at `/var/run/secrets/kubernetes.io/serviceaccount/`.
+
+A Pod that names a ServiceAccount that doesn't exist is refused at creation. In a Deployment, set it in the Pod
+template as `spec.template.spec.serviceAccountName`.
+
+```bash
+kubectl get serviceaccounts                      # short name: sa
+kubectl create serviceaccount my-sa
+kubectl set serviceaccount deploy/web my-sa
+```
+
 ### Revisions, rollback and pause
 
 Rolling updates get their own lab (Lab 19). This is what you need now.
