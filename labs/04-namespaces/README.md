@@ -8,33 +8,36 @@ Jump to the [tasks](#lab).
 
 ### What it is and why it exists
 
-A **namespace** is a named partition of one cluster. It gives you:
+A **namespace** is a folder for objects inside one cluster. One cluster can hold many.
 
-- **A scope for names.** `dev` and `staging` can each have a Deployment called `web`.
-- **A target for policy.** Quotas, permissions (RBAC, Lab 33) and NetworkPolicies (Lab 38) are applied per namespace.
-- **A unit of cleanup.** Deleting a namespace deletes everything in it.
+- **Names don't clash.** `dev` and `staging` can each have a Deployment called `web`.
+- **Rules go per folder.** You can set limits (quotas), permissions (RBAC, Lab 33) and traffic rules
+  (NetworkPolicies, Lab 38) on one namespace.
+- **Easy cleanup.** Delete the namespace and everything in it goes too.
 
-It is closer to an Azure resource group than to a subscription or a VPC. By itself it does **not** isolate the
-network or the nodes: a Pod in `dev` can reach a Pod in `prod`, and both can run on the same node.
+In Azure terms it is more like a resource group than a subscription or a network. A namespace does **not** block
+traffic or separate machines: a Pod in `dev` can still talk to a Pod in `prod`, and both can run on the same node.
 
 ### The namespaces you start with
 
-| Namespace | Holds |
+| Namespace | What is in it |
 |---|---|
-| `default` | Objects you create without naming a namespace |
-| `kube-system` | Control plane and add-ons: API server, scheduler, CoreDNS, kube-proxy |
-| `kube-public` | Readable by everyone, by convention. Holds `cluster-info` on kubeadm clusters |
-| `kube-node-lease` | One Lease object per node, its heartbeat |
+| `default` | Your objects, if you don't name a namespace |
+| `kube-system` | Kubernetes' own parts: API server, scheduler, CoreDNS, kube-proxy |
+| `kube-public` | Things anyone may read, such as `cluster-info` on kubeadm clusters |
+| `kube-node-lease` | Each node's "I'm still alive" signal (a Lease object) |
 
 kind also adds `local-path-storage`. Don't create names starting with `kube-`.
 
-### What is and isn't namespaced
+### What lives in a namespace and what doesn't
+
+Most things you create live in a namespace. Things that belong to the whole cluster don't.
 
 ```
  cluster
- ├── cluster-scoped:  Node, Namespace, PersistentVolume, StorageClass, ClusterRole
- ├── namespace dev    Pod, Deployment, ReplicaSet, Service, ServiceAccount, ConfigMap,
- ├── namespace qa     Secret, Role, ResourceQuota, LimitRange, ...
+ ├── not in any namespace:  Node, Namespace, PersistentVolume, StorageClass, ClusterRole
+ ├── namespace dev          Pod, Deployment, ReplicaSet, Service, ServiceAccount, ConfigMap,
+ └── namespace qa           Secret, Role, ResourceQuota, LimitRange, ...
 ```
 
 Don't memorise it. Ask the cluster:
@@ -46,39 +49,44 @@ kubectl api-resources --namespaced=false
 
 ### How it works
 
-A namespace isn't a process or a network. It is an object, plus a field (`metadata.namespace`) on other objects, plus
-a part of the API path and of the etcd key:
+Nothing runs for a namespace. It is just a name written on each object. `dev/web` and `qa/web` are two separate
+entries, like two files with the same name in different folders. That name shows up in three places:
 
 ```
-/api/v1/namespaces/dev/pods/web          API path
-/registry/pods/dev/web                   etcd key
+namespace: dev                           in the object's YAML
+/api/v1/namespaces/dev/pods/web          in the address kubectl calls
+/registry/pods/dev/web                   in the database (etcd)
 ```
 
-**Trace: `kubectl get pods` with no `-n`**
+**What happens when you run `kubectl get pods` without `-n`**
 
-1. kubectl reads the current context in your kubeconfig: cluster, user and **namespace**.
-2. If the context has no namespace, it uses `default`.
-3. It requests `/api/v1/namespaces/<namespace>/pods`.
-4. The API server checks your permissions in that namespace and returns only those Pods.
+1. kubectl checks your settings file (`~/.kube/config`). The current **context** in it says which cluster, which
+   user and which namespace to use.
+2. If no namespace is set there, it uses `default`.
+3. It asks the API server for the Pods in that one namespace.
+4. The API server checks you are allowed, and answers.
 
-So "No resources found in default namespace" often means you are looking in the wrong place.
+So "No resources found in default namespace" doesn't mean the cluster is empty. Your Pods may be in another
+namespace.
 
-**Trace: you create a namespace**
+**What happens when you create a namespace**
 
-1. The API server stores the Namespace object and adds the label `kubernetes.io/metadata.name=<name>`.
-2. Controllers create a ServiceAccount `default` and a ConfigMap `kube-root-ca.crt` inside it.
+1. The API server saves it and labels it `kubernetes.io/metadata.name=<name>`.
+2. Kubernetes adds a ServiceAccount `default` and a ConfigMap `kube-root-ca.crt` inside it.
 3. It is ready to use.
 
-**Trace: you delete a namespace**
+**What happens when you delete one**
 
-1. The status becomes `Terminating`, and nothing new can be created in it.
-2. The namespace controller deletes every object inside.
-3. When none are left, the Namespace itself is removed.
+1. It shows `Terminating`, and you can't create anything new in it.
+2. Kubernetes deletes everything inside.
+3. Then the namespace itself disappears.
 
-There is no confirmation and no undo. A namespace stuck in `Terminating` usually has an object with a **finalizer**
-(a "do this before deleting me" marker) that nothing is handling. `kubectl describe ns <name>` shows what is left.
+There is no "are you sure?" and no undo. If it stays in `Terminating`, something inside usually has a **finalizer**
+(a "clean up before deleting me" marker) that nobody is handling. `kubectl describe ns <name>` shows what is left.
 
 ### Manifests
+
+Creating a namespace:
 
 ```yaml
 apiVersion: v1
@@ -89,7 +97,7 @@ metadata:
     team: payments         # optional
 ```
 
-A namespaced object says where it lives in its metadata:
+Putting an object into it:
 
 ```yaml
 apiVersion: v1
@@ -105,26 +113,26 @@ spec:
     image: nginx:1.27-alpine
 ```
 
-If the manifest has a `namespace` and you pass a different `-n`, kubectl refuses. If the manifest has none, `-n`
-or the context decides.
+If the YAML names one namespace and your `-n` names another, kubectl refuses. If the YAML names none, `-n` or your
+context decides.
 
-### Imperative commands
+### Commands
 
 ```bash
 kubectl create namespace dev                         # short: kubectl create ns dev
-kubectl create namespace dev $do > dev.yaml          # then add labels and apply
+kubectl create namespace dev $do > dev.yaml          # write YAML, add labels, then apply
 kubectl label ns dev team=payments
 kubectl get ns --show-labels
 kubectl get ns --no-headers | wc -l                  # count them
 kubectl run web --image=nginx:1.27-alpine -n dev
-kubectl get pods -n dev
-kubectl get pods -A                                  # every namespace
+kubectl get pods -n dev                              # one namespace
+kubectl get pods -A                                  # all namespaces
 kubectl get pods -A --field-selector metadata.name=web   # find an object by name
-kubectl get all -n dev                               # common workload kinds only, not everything
+kubectl get all -n dev                               # common kinds only, not really "all"
 kubectl delete ns dev
 ```
 
-Change the default namespace of your current context, then check it:
+To stop typing `-n` every time, change your context's namespace, then check it:
 
 ```bash
 kubectl config set-context --current --namespace=dev
@@ -137,26 +145,39 @@ works in bash, not zsh.
 
 ### Reaching another namespace: Services and DNS
 
-Services are Lab 5. This is what you need here. A **Service** is a stable name and IP in front of a set of Pods,
-chosen by label. The cluster DNS (CoreDNS) gives each Service a name that includes its namespace:
+Pods get new IP addresses whenever they are replaced. A **Service** gives a group of Pods one name and IP that don't
+change. (Services are Lab 5. This is all you need for now.)
+
+**The rule: a short name only looks in your own namespace. To reach another, add the namespace.**
+
+| From a Pod in `marketing` | Reaches |
+|---|---|
+| `db-service` | the Service in `marketing` |
+| `db-service.dev` | the Service in `dev` |
+| `db-service.dev.svc.cluster.local` | the Service in `dev` (the full name) |
 
 ```
  db-service . dev . svc . cluster.local
  └ Service    └ namespace
 ```
 
-| From a Pod in `marketing` | Reaches |
-|---|---|
-| `db-service` | the Service in `marketing` |
-| `db-service.dev` | the Service in `dev` |
-| `db-service.dev.svc.cluster.local` | the Service in `dev` (fully qualified) |
+**Why the short names work.** Every Pod has a small settings file, `/etc/resolv.conf`. In `marketing` it looks
+roughly like this:
 
-**Trace: a Pod in `marketing` looks up `db-service.dev`**
+```
+nameserver 10.96.0.10          # who to ask: the cluster DNS, CoreDNS
+search marketing.svc.cluster.local svc.cluster.local cluster.local
+options ndots:5                # fewer than 5 dots in a name: try the endings first
+```
 
-1. The kubelet wrote the Pod's `/etc/resolv.conf` with
-   `search marketing.svc.cluster.local svc.cluster.local cluster.local`.
-2. The resolver tries `db-service.dev.marketing.svc.cluster.local`, which doesn't exist.
-3. It tries `db-service.dev.svc.cluster.local`, which does. CoreDNS returns the Service's IP.
+The Pod adds each `search` ending to the name you typed, one at a time, and stops at the first that exists.
+For `db-service.dev`:
+
+1. `db-service.dev.marketing.svc.cluster.local` doesn't exist.
+2. `db-service.dev.svc.cluster.local` exists, so it uses that.
+
+If you type just `db-service` when you meant the one in `dev`, you get no error. You silently reach the
+`marketing` one.
 
 To test from inside a Pod (`exec` runs a command in a running container):
 
@@ -167,75 +188,77 @@ kubectl -n marketing exec <pod> -- wget -qO- http://<name>
 
 ### Limiting a namespace: ResourceQuota
 
-A **ResourceQuota** caps the total a namespace may use. It can count objects or add up resources.
+A **ResourceQuota** is a budget for one namespace. It can limit how many objects there are, or how much CPU and
+memory they ask for in total.
 
-A container can declare **requests**: the CPU and memory reserved for it (`100m` is a tenth of a CPU, `64Mi` is
-64 mebibytes). **Limits** are the maximum it may use. Lab 11 covers both properly.
+A container can declare **requests** (the CPU and memory set aside for it) and **limits** (the most it may use).
+`100m` is a tenth of a CPU and `64Mi` is about 64 MB. Lab 11 covers both properly.
 
 ```yaml
 apiVersion: v1
 kind: ResourceQuota
 metadata:
   name: dev-quota
-  namespace: dev              # a quota applies to its own namespace only
+  namespace: dev              # the budget applies to this namespace only
 spec:
   hard:
     pods: "10"
     count/deployments.apps: "3"   # count/<resource>.<group> for other objects
-    requests.cpu: "2"             # sum of all Pods' CPU requests
+    requests.cpu: "2"             # all Pods' CPU requests added together
     requests.memory: 2Gi
 ```
 
 ```bash
 kubectl create quota dev-quota -n dev --hard=pods=10,count/deployments.apps=3
 kubectl get quota -n dev
-kubectl describe quota dev-quota -n dev          # Used against Hard
+kubectl describe quota dev-quota -n dev          # compare Used with Hard
 kubectl edit quota dev-quota -n dev
 kubectl set resources deploy/web -n dev --requests=cpu=100m,memory=64Mi
 ```
 
-**Trace: a Deployment meets a quota of `pods: 2`, wanting 4**
+**Example: the budget is 2 Pods and a Deployment wants 4**
 
-1. The Deployment is accepted, and so is its ReplicaSet. The quota counts Pods, not intentions.
-2. The ReplicaSet creates Pods. The API server's quota check allows two.
-3. The third is refused with `403 Forbidden ... exceeded quota`.
-4. There is no Pending Pod. The reason is in `kubectl describe rs` as a `FailedCreate` event.
+1. The Deployment and its ReplicaSet are created without complaint.
+2. The ReplicaSet creates Pods, and the first two are allowed.
+3. The third is refused: `403 Forbidden ... exceeded quota`.
+4. You won't see a Pending Pod, because it was never created. Look for a `FailedCreate` event with
+   `kubectl describe rs`.
 
 Three things to know:
 
-- If a quota covers `requests.cpu` or `requests.memory`, every **new** Pod must declare that value, or it is refused
+- If the quota limits `requests.cpu` or `requests.memory`, every **new** Pod must state that value, or it is refused
   with `must specify requests.cpu`. You met `FailedCreate` in Lab 3; this is another cause.
-- A quota doesn't touch Pods that already exist.
-- After you remove the cause (raise a quota, create a missing object), the ReplicaSet retries on a growing delay of
-  up to about 16 minutes, so nothing may happen at first. To make it try now, delete one of its Pods. If it has no
-  Pods, delete the ReplicaSet: the Deployment creates it again. Changing the Pod template (such as `set resources`)
-  also tries at once, because it creates a new ReplicaSet.
+- A quota doesn't remove or change Pods that already exist.
+- After you fix the cause (raise the quota, create the missing object), the ReplicaSet doesn't try again at once. It
+  waits longer after each failure, up to about 16 minutes. To make it try now, delete one of its Pods. If it has no
+  Pods, delete the ReplicaSet and the Deployment will create it again. Changing the Pod template (such as with
+  `set resources`) also works, because that creates a new ReplicaSet.
 
-A quota limits the namespace total. A **LimitRange** sets defaults and maximums for each container; that is Lab 11.
+A quota limits the namespace as a whole. A **LimitRange** sets defaults and maximums for each container (Lab 11).
 
 ### Common mistakes and exam traps
 
-- Forgetting `-n`, and creating or checking in `default`. Read the namespace in the task first.
-- Changing the context's namespace and forgetting it. Use `-n` or switch back.
-- `-A` with `create` or `run`. It is for reading; creating needs `-n`.
+- Forgetting `-n`, so you create or check in `default`. Read the namespace in the task first.
+- Changing your context's namespace and forgetting you did.
+- Using `-A` to create something. `-A` is for reading; creating needs `-n`.
 - Creating an object before its namespace exists.
 - Using the short Service name across namespaces.
-- Referencing a ServiceAccount, ConfigMap or Secret from another namespace. A Pod can only use its own namespace's.
+- Pointing a Pod at a ServiceAccount, ConfigMap or Secret in another namespace. It can only use its own.
 - Assuming a namespace blocks traffic. It doesn't without a NetworkPolicy.
 - Looking for a Pending Pod when a quota refused it.
 
 ### Where your notes differ
 
-Your Namespaces page matches current behaviour. It lists three initial namespaces; there are four, including
-`kube-node-lease`. It doesn't say that a quota on CPU or memory forces every new Pod to declare them. It mentions
-`kubectx`/`kubens` elsewhere: practise with `kubectl config set-context`, and don't count on extra tools in the exam.
+Your Namespaces page is still correct. Two additions: there are four starting namespaces, not three (you're missing
+`kube-node-lease`), and a CPU or memory quota forces every new Pod to state those values. Your notes also mention
+`kubectx`/`kubens`: practise with `kubectl config set-context`, and don't count on extra tools in the exam.
 
 ### Docs to find in the exam
 
 | Search for | Page |
 |---|---|
 | `namespaces` | Concepts → Overview → Objects in Kubernetes → Namespaces (`set-context` command) |
-| `resource quota` | Concepts → Policies → Resource Quotas (manifest, `count/` syntax) |
+| `resource quota` | Concepts → Policies → Resource Quotas (YAML, `count/` syntax) |
 | `dns for services and pods` | Concepts → Services, Load Balancing, and Networking (name format) |
 
 ## Lab
